@@ -49,6 +49,10 @@ commands:
                 keep free addresses for later "bind"; without --apply, only check
   unreserve <first> <last> [--apply]
                 give reserved addresses back; without --apply, only check
+  ports         list the ports that devices opened to the internet through UPnP
+  upnp          show whether devices may open ports through UPnP
+  upnp on|off [--apply]
+                change that; without --apply, only check
   log           print the log that the router has kept
   log on [level] [--apply]
                 start keeping a log; without --apply, only check
@@ -59,7 +63,7 @@ commands:
 
 options:
   --url         router address (default http://192.168.1.1)
-  --json        print leases, bindings and the log as JSON
+  --json        print leases, bindings, ports and the log as JSON
 `
 
 type credentials struct {
@@ -93,7 +97,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("no command given")
 	}
 	cmd, rest := pos[0], pos[1:]
-	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve", "log"}, cmd) {
+	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve", "log", "upnp"}, cmd) {
 		return fmt.Errorf("--apply does not go with %q", cmd)
 	}
 	switch {
@@ -142,6 +146,18 @@ func run(ctx context.Context, args []string) error {
 			"pool": setPool, "reserve": reserve, "unreserve": unreserve,
 		}[cmd]
 		return withRouter(ctx, *url, func(c *router.Client) error { return f(ctx, c, first, last, *apply) })
+	case cmd == "ports" && len(rest) == 0:
+		return withRouter(ctx, *url, func(c *router.Client) error { return ports(ctx, c, *asJSON) })
+	case cmd == "upnp" && len(rest) == 0 && !*apply:
+		return withRouter(ctx, *url, func(c *router.Client) error {
+			on, err := c.UPnP(ctx)
+			if err == nil {
+				fmt.Println(onOff(on))
+			}
+			return err
+		})
+	case cmd == "upnp" && len(rest) == 1 && (rest[0] == "on" || rest[0] == "off"):
+		return withRouter(ctx, *url, func(c *router.Client) error { return setUPnP(ctx, c, rest[0] == "on", *apply) })
 	case cmd == "log" && len(rest) == 0 && !*apply:
 		return withRouter(ctx, *url, func(c *router.Client) error { return showLog(ctx, c, *asJSON) })
 	case cmd == "log" && (len(rest) == 1 && (rest[0] == "on" || rest[0] == "off") || len(rest) == 2 && rest[0] == "on"):
@@ -492,11 +508,62 @@ func setLog(ctx context.Context, c *router.Client, on bool, level string, apply 
 	return nil
 }
 
-func logState(on bool, level string) string {
+func logState(on bool, level string) string { return onOff(on) + ", level " + level }
+
+func onOff(on bool) string {
 	if on {
-		return "on, level " + level
+		return "on"
 	}
-	return "off, level " + level
+	return "off"
+}
+
+func ports(ctx context.Context, c *router.Client, asJSON bool) error {
+	list, err := c.Ports(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(list)
+	}
+	slices.SortStableFunc(list, func(a, b router.Port) int { return a.Client.Compare(b.Client) })
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "DEVICE\tPORT\tOPEN AS\tPROTOCOL\tDESCRIPTION")
+	for _, p := range list {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", p.Client, p.Internal, p.External, printable(p.Protocol), printable(p.Description))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("\n%d of %d used\n", len(list), router.MaxPorts)
+	return nil
+}
+
+func setUPnP(ctx context.Context, c *router.Client, on, apply bool) error {
+	now, err := c.UPnP(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("now: %s\nnew: %s\n", onOff(now), onOff(on))
+	if on == now {
+		fmt.Println("nothing to change")
+		return nil
+	}
+	if !apply {
+		fmt.Println("nothing changed; add --apply to do it")
+		return nil
+	}
+	list, err := c.Ports(ctx)
+	if err != nil {
+		return err
+	}
+	if err := backup("ports", list); err != nil {
+		return err
+	}
+	if err := c.SetUPnP(ctx, on); err != nil {
+		return err
+	}
+	fmt.Println("changed")
+	return nil
 }
 
 // backup keeps the settings as they were before a change.

@@ -1,0 +1,64 @@
+package router
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type upnpRouter struct {
+	set    map[string]string
+	ignore bool
+}
+
+func (u *upnpRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("nextpage") == portsPage {
+		fmt.Fprint(w, field("IF_INSTNUM", "1"), field("ExternalPort0", "40000"), field("InternalPort0", "22000"),
+			field("InternalClient0", "192.0.2.7"), field("Protocol0", "udp"), field("Description0", "it's mine"))
+		return
+	}
+	if r.Method == http.MethodPost && r.PostFormValue("IF_ACTION") == "apply" && r.PostFormValue("_SESSION_TOKEN") == "42" && !u.ignore {
+		for name := range u.set {
+			if v := r.PostFormValue(name); v != "NULL" {
+				u.set[name] = v
+			}
+		}
+	}
+	fmt.Fprint(w, "<FORM NAME=fSubmit ID=fSubmit METHOD='POST' action=>\n")
+	for name, v := range u.set {
+		fmt.Fprint(w, field(name, v))
+	}
+	fmt.Fprint(w, field("IF_ACTION", ""), field("IF_ERRORSTR", "SUCC"), "</FORM>\n<script>var session_token = \"42\";</script>")
+}
+
+func TestUPnP(t *testing.T) {
+	ctx := context.Background()
+	u := &upnpRouter{set: map[string]string{"EnableUPnPIGD": "1", "WanName": "IGD.WD1", "LanName": "IGD.LD1", "ADPeriod": "30", "TTL": "4"}}
+	s := httptest.NewServer(u)
+	defer s.Close()
+	c, err := New(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports, err := c.Ports(ctx)
+	if got, want := fmt.Sprint(ports), "[{40000 UDP 192.0.2.7 22000 it's mine}]"; err != nil || got != want {
+		t.Fatalf("got %s, %v, want %s", got, err, want)
+	}
+	for _, on := range []bool{false, true} {
+		if err := c.SetUPnP(ctx, on); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.UPnP(ctx); err != nil || got != on {
+			t.Fatalf("got %v, %v, want %v", got, err, on)
+		}
+	}
+	if got, want := fmt.Sprint(u.set), "map[ADPeriod:30 EnableUPnPIGD:1 LanName:IGD.LD1 TTL:4 WanName:IGD.WD1]"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	u.ignore = true
+	if err := c.SetUPnP(ctx, false); err == nil {
+		t.Fatal("reported success although nothing changed")
+	}
+}
