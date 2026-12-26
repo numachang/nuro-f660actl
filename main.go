@@ -49,11 +49,17 @@ commands:
                 keep free addresses for later "bind"; without --apply, only check
   unreserve <first> <last> [--apply]
                 give reserved addresses back; without --apply, only check
+  log           print the log that the router has kept
+  log on [level] [--apply]
+                start keeping a log; without --apply, only check
+                levels: emergency, alert, critical, error, warning, notice, info, debug
+  log off [--apply]
+                stop keeping a log; without --apply, only check
   page <name>   print the HTML of one settings page (may contain private data)
 
 options:
   --url         router address (default http://192.168.1.1)
-  --json        print leases and bindings as JSON
+  --json        print leases, bindings and the log as JSON
 `
 
 type credentials struct {
@@ -87,7 +93,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("no command given")
 	}
 	cmd, rest := pos[0], pos[1:]
-	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve"}, cmd) {
+	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve", "log"}, cmd) {
 		return fmt.Errorf("--apply does not go with %q", cmd)
 	}
 	switch {
@@ -136,6 +142,16 @@ func run(ctx context.Context, args []string) error {
 			"pool": setPool, "reserve": reserve, "unreserve": unreserve,
 		}[cmd]
 		return withRouter(ctx, *url, func(c *router.Client) error { return f(ctx, c, first, last, *apply) })
+	case cmd == "log" && len(rest) == 0 && !*apply:
+		return withRouter(ctx, *url, func(c *router.Client) error { return showLog(ctx, c, *asJSON) })
+	case cmd == "log" && (len(rest) == 1 && (rest[0] == "on" || rest[0] == "off") || len(rest) == 2 && rest[0] == "on"):
+		level := ""
+		if len(rest) == 2 {
+			if level = rest[1]; !slices.Contains(router.LogLevels, level) {
+				return fmt.Errorf("unknown log level %q; use one of %s", level, strings.Join(router.LogLevels, ", "))
+			}
+		}
+		return withRouter(ctx, *url, func(c *router.Client) error { return setLog(ctx, c, rest[0] == "on", level, *apply) })
 	case cmd == "page" && len(rest) == 1:
 		return withRouter(ctx, *url, func(c *router.Client) error {
 			page, err := c.Page(ctx, rest[0])
@@ -428,6 +444,59 @@ func setPool(ctx context.Context, c *router.Client, first, last netip.Addr, appl
 	}
 	fmt.Println("changed")
 	return nil
+}
+
+// showLog keeps the state on stderr, so that stdout has nothing but the log.
+func showLog(ctx context.Context, c *router.Client, asJSON bool) error {
+	l, err := c.Log(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(l)
+	}
+	for _, line := range l.Lines {
+		fmt.Println(printable(strings.ReplaceAll(line, "\t", " ")))
+	}
+	fmt.Fprintf(os.Stderr, "log is %s, %d lines\n", logState(l.Enabled, l.Level), len(l.Lines))
+	if !l.Enabled {
+		fmt.Fprintln(os.Stderr, `to start it: f660actl log on info --apply`)
+	}
+	return nil
+}
+
+func setLog(ctx context.Context, c *router.Client, on bool, level string, apply bool) error {
+	l, err := c.Log(ctx)
+	if err != nil {
+		return err
+	}
+	if level == "" {
+		level = l.Level
+	}
+	fmt.Printf("now: %s\nnew: %s\n", logState(l.Enabled, l.Level), logState(on, level))
+	if on == l.Enabled && level == l.Level {
+		fmt.Println("nothing to change")
+		return nil
+	}
+	if !apply {
+		fmt.Println("nothing changed; add --apply to do it")
+		return nil
+	}
+	if err := backup("log", l); err != nil {
+		return err
+	}
+	if err := c.SetLog(ctx, on, level); err != nil {
+		return err
+	}
+	fmt.Println("changed")
+	return nil
+}
+
+func logState(on bool, level string) string {
+	if on {
+		return "on, level " + level
+	}
+	return "off, level " + level
 }
 
 // backup keeps the settings as they were before a change.
