@@ -32,3 +32,6 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Private notes, such as the list of the devices at home. Never publish these.
+.local/
