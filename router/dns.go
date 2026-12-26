@@ -19,7 +19,10 @@ var dhcp6Settings = []string{
 type DNSMode string
 
 const (
-	DNSRouter      DNSMode = "router"      // the router itself, which knows the names of the devices at home
+	// DNSRouter is the router itself, which knows the names of the devices at
+	// home. For IPv6 the router then names no server at all, so devices ask it
+	// over IPv4.
+	DNSRouter      DNSMode = "router"
 	DNSService     DNSMode = "service"     // the servers on the router's DNS service page
 	DNSPassthrough DNSMode = "passthrough" // the provider's servers
 	DNSManual      DNSMode = "manual"      // servers typed in on the DHCP page
