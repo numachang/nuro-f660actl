@@ -19,6 +19,24 @@ var logTextRE = regexp.MustCompile(`(?is)<textarea[^>]*\bid=['"]?Frm_LogText\b[^
 // its own messages and those of all levels before it.
 var LogLevels = []string{"emergency", "alert", "critical", "error", "warning", "notice", "info", "debug"}
 
+var lineLevelRE = regexp.MustCompile(`^\S+ \[(Emergency|Alert|Critical|Error|Warning|Notice|Info|Debug)[a-z]*\]`)
+
+// AtLeast returns the lines that are as serious as level, or more. Lines
+// without a level, such as the router's description at the top, are dropped.
+func (l *Log) AtLeast(level string) ([]string, error) {
+	limit := slices.Index(LogLevels, level)
+	if limit < 0 {
+		return nil, fmt.Errorf("unknown log level %q; use one of %s", level, strings.Join(LogLevels, ", "))
+	}
+	out := []string{}
+	for _, line := range l.Lines {
+		if m := lineLevelRE.FindStringSubmatch(line); m != nil && slices.Index(LogLevels, strings.ToLower(m[1])) <= limit {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
 // Log is the router's log and its settings.
 type Log struct {
 	Enabled bool     `json:"enabled"`

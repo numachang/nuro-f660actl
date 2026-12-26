@@ -41,6 +41,18 @@ func CheckPool(start, end netip.Addr, dhcp *DHCP) error {
 // SetPool changes which addresses the router hands out on its own. It sends
 // every other setting back unchanged and then compares all of them.
 func (c *Client) SetPool(ctx context.Context, start, end netip.Addr) error {
+	return c.setLAN(ctx, func(dhcp *DHCP, v map[string]string) error {
+		if err := CheckPool(start, end, dhcp); err != nil {
+			return err
+		}
+		v["MinAddress"], v["MaxAddress"] = start.String(), end.String()
+		return nil
+	})
+}
+
+// setLAN lets change edit the settings of the DHCP page, sends them, and
+// checks that the router now has exactly those.
+func (c *Client) setLAN(ctx context.Context, change func(*DHCP, map[string]string) error) error {
 	page, err := c.Page(ctx, leasesPage)
 	if err != nil {
 		return err
@@ -49,11 +61,11 @@ func (c *Client) SetPool(ctx context.Context, start, end netip.Addr) error {
 	if err != nil {
 		return err
 	}
-	if err := CheckPool(start, end, dhcp); err != nil {
+	want := pageValues(page)
+	if err := change(dhcp, want); err != nil {
 		return err
 	}
-	before := pageValues(page)
-	form, err := poolForm(before, start, end, c.base.Hostname())
+	form, err := lanForm(want, c.base.Hostname())
 	if err != nil {
 		return err
 	}
@@ -68,44 +80,59 @@ func (c *Client) SetPool(ctx context.Context, start, end netip.Addr) error {
 	if err != nil {
 		return errors.Join(sendErr, fmt.Errorf("sent, but reading the result failed: %w", err))
 	}
-	after := pageValues(page)
-	before["MinAddress"], before["MaxAddress"] = start.String(), end.String()
+	got := pageValues(page)
 	for _, name := range lanSettings {
-		if after[name] != before[name] {
-			return errors.Join(sendErr, fmt.Errorf("sent, but %s is %q and not %q", name, after[name], before[name]))
+		if name == "ISPDnsServerSource" && want["DnsServerSource"] == "0" {
+			continue // has no effect then, and is not sent
+		}
+		if noAddr(got[name]) != noAddr(want[name]) {
+			return errors.Join(sendErr, fmt.Errorf("sent, but %s is %q and not %q", name, got[name], want[name]))
 		}
 	}
 	return nil
 }
 
-// poolForm does the same as pageSetValue in the router's page: settings that
+// noAddr treats the router's two ways to write "no address" as the same.
+func noAddr(s string) string {
+	if s == "0.0.0.0" {
+		return ""
+	}
+	return s
+}
+
+// lanForm does the same as pageSetValue in the router's page: settings that
 // are not on the visible form are sent as NULL, which leaves them alone.
-func poolForm(now map[string]string, start, end netip.Addr, host string) (map[string]string, error) {
-	if now["ServerEnable"] != "1" {
+func lanForm(want map[string]string, host string) (map[string]string, error) {
+	if want["ServerEnable"] != "1" {
 		return nil, errors.New("the router's DHCP server is off")
 	}
 	form := map[string]string{}
 	for _, name := range lanSettings {
 		form[name] = "NULL"
 	}
-	keep := []string{"ServerEnable", "BasicIPAddr", "SubMask", "LeaseTime", "IPRouters", "SecEnable", "SecIPAddr", "SecNetMask", "DnsServerSource"}
-	if now["DnsServerSource"] == "1" {
+	keep := []string{"ServerEnable", "MinAddress", "MaxAddress", "BasicIPAddr", "SubMask", "LeaseTime", "IPRouters", "SecEnable", "SecIPAddr", "SecNetMask", "DnsServerSource"}
+	if want["DnsServerSource"] == "1" {
 		keep = append(keep, "ISPDnsServerSource")
 	} else {
-		keep = append(keep, "DNSServer1", "DNSServer2", "DNSServer3")
+		keep = append(keep, "DNSServer1")
+		form["DNSServer2"], form["DNSServer3"] = noAddr(want["DNSServer2"]), noAddr(want["DNSServer3"])
 	}
 	for _, name := range keep {
-		if now[name] == "" {
+		if want[name] == "" {
 			return nil, fmt.Errorf("the page has no value for %s; the firmware may differ", name)
 		}
-		form[name] = now[name]
+		form[name] = want[name]
 	}
-	form["SubnetMask"] = now["SubMask"]
-	form["MinAddress"], form["MaxAddress"] = start.String(), end.String()
+	form["SubnetMask"] = want["SubMask"]
+	addApply(form, host)
+	return form, nil
+}
+
+// addApply adds what the address pages send along with every change.
+func addApply(form map[string]string, host string) {
 	form["IF_ACTION"] = "apply"
 	form["IP_Protocol"], form["IP_URL_IP"] = "IPv6", host // the page calls anything else IPv6
 	if ip, err := netip.ParseAddr(host); err == nil && ip.Is4() {
 		form["IP_Protocol"] = "IPv4"
 	}
-	return form, nil
 }

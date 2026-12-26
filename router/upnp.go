@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -109,4 +110,62 @@ func (c *Client) SetUPnP(ctx context.Context, on bool) error {
 		}
 	}
 	return sendErr
+}
+
+// StalePort is a port mapping that is probably not needed any more.
+type StalePort struct {
+	Port
+	Reason string `json:"reason"`
+}
+
+// StalePorts finds mappings to addresses that no device has now, and older
+// mappings that lead to the same place as a later one.
+func StalePorts(list []Port, dhcp *DHCP) []StalePort {
+	type target struct {
+		client      netip.Addr
+		port        int
+		protocol    string
+		description string
+	}
+	last := map[target]int{}
+	for i, p := range list {
+		last[target{p.Client, p.Internal, p.Protocol, p.Description}] = i
+	}
+	var out []StalePort
+	for i, p := range list {
+		inUse := slices.ContainsFunc(dhcp.Leases, func(l Lease) bool { return l.IP == p.Client })
+		switch {
+		case !inUse:
+			out = append(out, StalePort{p, "no device has this address now"})
+		case last[target{p.Client, p.Internal, p.Protocol, p.Description}] != i:
+			out = append(out, StalePort{p, "a later mapping does the same"})
+		}
+	}
+	return out
+}
+
+// ClosePort removes one mapping. The app that opened it may open it again.
+func (c *Client) ClosePort(ctx context.Context, p Port) error {
+	page, err := c.Page(ctx, portsPage)
+	if err != nil {
+		return err
+	}
+	list, err := parsePorts(page)
+	if err != nil {
+		return err
+	}
+	i := slices.Index(list, p)
+	if i < 0 {
+		return nil // gone already
+	}
+	if _, err := c.submit(ctx, portsPage, page, map[string]string{"IF_ACTION": "delete", "IF_INDEX": strconv.Itoa(i)}); err != nil {
+		return err
+	}
+	if list, err = c.Ports(ctx); err != nil {
+		return fmt.Errorf("sent, but reading the result failed: %w", err)
+	}
+	if slices.Contains(list, p) {
+		return fmt.Errorf("the router did not remove %s port %d", p.Protocol, p.External)
+	}
+	return nil
 }
