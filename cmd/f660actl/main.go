@@ -34,7 +34,10 @@ usage: f660actl [options] <command>
 commands:
   login         check the user name and password, then save them in the OS credential store
   logout        remove the saved user name and password
-  leases        list the devices that got an address from the router
+  status        show the router's versions and the state of its optical link
+  leases [--new]
+                list the devices that got an address from the router; --new: only
+                devices that are not on your list
   bindings      list the fixed DHCP addresses and the address each device really has
   bind <ip> <mac> [--apply]
                 always give <ip> to the device <mac>; without --apply, only check
@@ -49,21 +52,39 @@ commands:
                 keep free addresses for later "bind"; without --apply, only check
   unreserve <first> <last> [--apply]
                 give reserved addresses back; without --apply, only check
+  dns           show which DNS servers devices are told to use
+  dns router [--apply]
+                tell them to use only the router, so that names of devices at home
+                work; without --apply, only check
+  dns service [--apply]
+                tell them to use the servers on the router's DNS service page;
+                without --apply, only check
   ports         list the ports that devices opened to the internet through UPnP
+  ports clean [--apply]
+                close ports of devices that are gone, and duplicates; without
+                --apply, only check
   upnp          show whether devices may open ports through UPnP
   upnp on|off [--apply]
                 change that; without --apply, only check
-  log           print the log that the router has kept
+  log [--level <level>]
+                print the log that the router has kept, or only its messages that
+                are at least that serious
   log on [level] [--apply]
                 start keeping a log; without --apply, only check
                 levels: emergency, alert, critical, error, warning, notice, info, debug
   log off [--apply]
                 stop keeping a log; without --apply, only check
+  backups       list the settings that were saved before each change
+  restore <backup> [--apply]
+                go back to saved settings; without --apply, only check
   page <name>   print the HTML of one settings page (may contain private data)
 
 options:
   --url         router address (default http://192.168.1.1)
-  --json        print leases, bindings, ports and the log as JSON
+  --json        print status, leases, bindings, dns, ports and the log as JSON
+  --devices     your list of devices, with a MAC address and a name for each
+                (default: docs/.local/devices.md, or devices.md in the f660actl
+                folder of your settings; or set F660ACTL_DEVICES)
 `
 
 type credentials struct {
@@ -86,6 +107,9 @@ func run(ctx context.Context, args []string) error {
 	url := fs.String("url", router.DefaultURL, "router address")
 	asJSON := fs.Bool("json", false, "print JSON")
 	apply := fs.Bool("apply", false, "change the router")
+	onlyNew := fs.Bool("new", false, "only devices that are not on your list")
+	level := fs.String("level", "", "least serious level to print")
+	list := fs.String("devices", "", "your list of devices")
 	pos, err := parseAnywhere(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -97,8 +121,23 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("no command given")
 	}
 	cmd, rest := pos[0], pos[1:]
-	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve", "log", "upnp"}, cmd) {
+	if *apply && !slices.Contains([]string{"bind", "unbind", "rebind", "pool", "reserve", "unreserve", "log", "upnp", "dns", "ports", "restore"}, cmd) {
 		return fmt.Errorf("--apply does not go with %q", cmd)
+	}
+	if *onlyNew && cmd != "leases" {
+		return fmt.Errorf("--new does not go with %q", cmd)
+	}
+	if *level != "" && (cmd != "log" || len(rest) > 0) {
+		return errors.New(`--level goes only with "log"`)
+	}
+	var known devices
+	if slices.Contains([]string{"leases", "bindings", "ports"}, cmd) {
+		if known, err = loadDevices(*list); err != nil {
+			return err
+		}
+		if *onlyNew && known == nil {
+			return errors.New("--new needs a list of your devices; see --devices")
+		}
 	}
 	switch {
 	case cmd == "login" && len(rest) == 0:
@@ -106,9 +145,9 @@ func run(ctx context.Context, args []string) error {
 	case cmd == "logout" && len(rest) == 0:
 		return keyring.Delete(keyringService, *url)
 	case cmd == "leases" && len(rest) == 0:
-		return withRouter(ctx, *url, func(c *router.Client) error { return leases(ctx, c, *asJSON) })
+		return withRouter(ctx, *url, func(c *router.Client) error { return leases(ctx, c, known, *onlyNew, *asJSON) })
 	case cmd == "bindings" && len(rest) == 0:
-		return withRouter(ctx, *url, func(c *router.Client) error { return bindings(ctx, c, *asJSON) })
+		return withRouter(ctx, *url, func(c *router.Client) error { return bindings(ctx, c, known, *asJSON) })
 	case cmd == "bind" && len(rest) == 2:
 		b, err := router.NewBinding(rest[0], rest[1])
 		if err != nil {
@@ -146,8 +185,27 @@ func run(ctx context.Context, args []string) error {
 			"pool": setPool, "reserve": reserve, "unreserve": unreserve,
 		}[cmd]
 		return withRouter(ctx, *url, func(c *router.Client) error { return f(ctx, c, first, last, *apply) })
-	case cmd == "ports" && len(rest) == 0:
-		return withRouter(ctx, *url, func(c *router.Client) error { return ports(ctx, c, *asJSON) })
+	case cmd == "ports" && len(rest) == 0 && !*apply:
+		return withRouter(ctx, *url, func(c *router.Client) error { return ports(ctx, c, known, *asJSON) })
+	case cmd == "ports" && len(rest) == 1 && rest[0] == "clean":
+		return withRouter(ctx, *url, func(c *router.Client) error { return cleanPorts(ctx, c, *apply) })
+	case cmd == "status" && len(rest) == 0:
+		return withRouter(ctx, *url, func(c *router.Client) error { return showStatus(ctx, c, *asJSON) })
+	case cmd == "dns" && len(rest) == 0 && !*apply:
+		return withRouter(ctx, *url, func(c *router.Client) error { return showDNS(ctx, c, *asJSON) })
+	case cmd == "dns" && len(rest) == 1 && (rest[0] == "router" || rest[0] == "service"):
+		mode := router.DNSMode(rest[0])
+		return withRouter(ctx, *url, func(c *router.Client) error {
+			return setDNS(ctx, c, &router.DNS{IPv4: mode, IPv6: mode}, *apply)
+		})
+	case cmd == "backups" && len(rest) == 0:
+		return listBackups()
+	case cmd == "restore" && len(rest) == 1:
+		kind, data, err := readBackup(rest[0])
+		if err != nil {
+			return err
+		}
+		return withRouter(ctx, *url, func(c *router.Client) error { return restore(ctx, c, kind, data, *apply) })
 	case cmd == "upnp" && len(rest) == 0 && !*apply:
 		return withRouter(ctx, *url, func(c *router.Client) error {
 			on, err := c.UPnP(ctx)
@@ -159,7 +217,7 @@ func run(ctx context.Context, args []string) error {
 	case cmd == "upnp" && len(rest) == 1 && (rest[0] == "on" || rest[0] == "off"):
 		return withRouter(ctx, *url, func(c *router.Client) error { return setUPnP(ctx, c, rest[0] == "on", *apply) })
 	case cmd == "log" && len(rest) == 0 && !*apply:
-		return withRouter(ctx, *url, func(c *router.Client) error { return showLog(ctx, c, *asJSON) })
+		return withRouter(ctx, *url, func(c *router.Client) error { return showLog(ctx, c, *level, *asJSON) })
 	case cmd == "log" && (len(rest) == 1 && (rest[0] == "on" || rest[0] == "off") || len(rest) == 2 && rest[0] == "on"):
 		level := ""
 		if len(rest) == 2 {
@@ -205,25 +263,61 @@ func withRouter(ctx context.Context, url string, f func(*router.Client) error) e
 	return f(c)
 }
 
-func leases(ctx context.Context, c *router.Client, asJSON bool) error {
+// namedLease is a lease together with what the user's list says.
+type namedLease struct {
+	router.Lease
+	Name string `json:"name"`
+	New  *bool  `json:"new,omitempty"` // missing when there is no list
+}
+
+func leases(ctx context.Context, c *router.Client, known devices, onlyNew, asJSON bool) error {
 	d, err := c.DHCP(ctx)
 	if err != nil {
 		return err
 	}
-	if asJSON {
-		return printJSON(d)
-	}
 	slices.SortFunc(d.Leases, func(a, b router.Lease) int { return a.IP.Compare(b.IP) })
+	list, fresh := []namedLease{}, 0
+	for _, l := range d.Leases {
+		n := namedLease{Lease: l, Name: known.name(l)}
+		if known != nil {
+			isNew := known.isNew(l.MAC)
+			n.New = &isNew
+			if isNew {
+				fresh++
+			}
+		}
+		if !onlyNew || *n.New {
+			list = append(list, n)
+		}
+	}
+	if asJSON {
+		return printJSON(struct {
+			*router.DHCP
+			Leases []namedLease `json:"leases"`
+		}{d, list})
+	}
 	fmt.Printf("router %s, pool %s - %s\n\n", d.Router, d.PoolStart, d.PoolEnd)
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "IP\tMAC\tNAME\tPORT\tEXPIRES IN")
-	for _, l := range d.Leases {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, printable(l.HostName), printable(l.Port), l.ExpiresIn)
+	fmt.Fprintln(w, "IP\tMAC\tNAME\tPORT\tEXPIRES IN\t")
+	for _, l := range list {
+		mark := ""
+		if l.New != nil && *l.New {
+			if mark = "NEW"; randomMAC(l.MAC) {
+				mark = "NEW, or a known one with a new random MAC"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, l.Name, printable(l.Port), l.ExpiresIn, mark)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if known != nil {
+		fmt.Printf("\n%d devices, %d not on your list\n", len(d.Leases), fresh)
+	}
+	return nil
 }
 
-func bindings(ctx context.Context, c *router.Client, asJSON bool) error {
+func bindings(ctx context.Context, c *router.Client, known devices, asJSON bool) error {
 	list, err := c.Bindings(ctx)
 	if err != nil {
 		return err
@@ -245,9 +339,9 @@ func bindings(ctx context.Context, c *router.Client, asJSON bool) error {
 			reserved = append(reserved, b.IP)
 			continue
 		}
-		name, now := "-", "no lease"
+		name, now := known.name(router.Lease{MAC: b.MAC}), "no lease"
 		if l, ok := dhcp.LeaseOf(b.MAC); ok {
-			name, now = printable(l.HostName), "ok"
+			name, now = known.name(l), "ok"
 			if l.IP != b.IP {
 				now = "has " + l.IP.String() + " instead"
 			}
@@ -463,10 +557,15 @@ func setPool(ctx context.Context, c *router.Client, first, last netip.Addr, appl
 }
 
 // showLog keeps the state on stderr, so that stdout has nothing but the log.
-func showLog(ctx context.Context, c *router.Client, asJSON bool) error {
+func showLog(ctx context.Context, c *router.Client, level string, asJSON bool) error {
 	l, err := c.Log(ctx)
 	if err != nil {
 		return err
+	}
+	if level != "" {
+		if l.Lines, err = l.AtLeast(level); err != nil {
+			return err
+		}
 	}
 	if asJSON {
 		return printJSON(l)
@@ -517,7 +616,7 @@ func onOff(on bool) string {
 	return "off"
 }
 
-func ports(ctx context.Context, c *router.Client, asJSON bool) error {
+func ports(ctx context.Context, c *router.Client, known devices, asJSON bool) error {
 	list, err := c.Ports(ctx)
 	if err != nil {
 		return err
@@ -525,11 +624,19 @@ func ports(ctx context.Context, c *router.Client, asJSON bool) error {
 	if asJSON {
 		return printJSON(list)
 	}
+	dhcp, err := c.DHCP(ctx)
+	if err != nil {
+		return err
+	}
 	slices.SortStableFunc(list, func(a, b router.Port) int { return a.Client.Compare(b.Client) })
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "DEVICE\tPORT\tOPEN AS\tPROTOCOL\tDESCRIPTION")
+	fmt.Fprintln(w, "DEVICE\tNAME\tPORT\tOPEN AS\tPROTOCOL\tDESCRIPTION")
 	for _, p := range list {
-		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", p.Client, p.Internal, p.External, printable(p.Protocol), printable(p.Description))
+		name := "(gone)"
+		if i := slices.IndexFunc(dhcp.Leases, func(l router.Lease) bool { return l.IP == p.Client }); i >= 0 {
+			name = known.name(dhcp.Leases[i])
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\n", p.Client, name, p.Internal, p.External, printable(p.Protocol), printable(p.Description))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -568,11 +675,10 @@ func setUPnP(ctx context.Context, c *router.Client, on, apply bool) error {
 
 // backup keeps the settings as they were before a change.
 func backup(kind string, state any) error {
-	dir, err := os.UserConfigDir()
+	dir, err := backupDir()
 	if err != nil {
 		return err
 	}
-	dir = filepath.Join(dir, "f660actl", "backup")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -580,7 +686,7 @@ func backup(kind string, state any) error {
 	if err != nil {
 		return err
 	}
-	name := filepath.Join(dir, kind+"-"+time.Now().Format("20060102-150405.000")+".json")
+	name := filepath.Join(dir, kind+"-"+time.Now().Format(backupTime)+".json")
 	if err := os.WriteFile(name, data, 0o600); err != nil {
 		return fmt.Errorf("backup before the change: %w", err)
 	}
