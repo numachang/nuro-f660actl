@@ -47,7 +47,14 @@ func showDNS(ctx context.Context, c *router.Client, asJSON bool) error {
 }
 
 func printDNS(indent string, d *router.DNS) {
-	fmt.Printf("%sIPv4  %s\n%sIPv6  %s\n", indent, dnsMode(d.IPv4, d), indent, dnsMode(d.IPv6, d))
+	fmt.Printf("%sIPv4  %s\n%sIPv6  %s\n", indent, dnsMode(d.IPv4, d), indent, dns6Mode(d))
+}
+
+func dns6Mode(d *router.DNS) string {
+	if d.IPv6 == router.DNSRouter {
+		return "router (no server of its own, so devices use the one for IPv4)"
+	}
+	return dnsMode(d.IPv6, d)
 }
 
 func dnsMode(m router.DNSMode, d *router.DNS) string {
@@ -85,7 +92,7 @@ func setDNS(ctx context.Context, c *router.Client, want *router.DNS, apply bool)
 	}
 	if !apply {
 		fmt.Println("nothing changed; add --apply to do it")
-		fmt.Println("this affects every device at home, when it renews its address or reconnects")
+		fmt.Println("this affects every device at home, when it reconnects or renews its address (some only after a restart)")
 		return nil
 	}
 	if err := backup("dns", now); err != nil {
