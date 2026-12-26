@@ -22,7 +22,7 @@ import (
 	"github.com/zalando/go-keyring"
 	"golang.org/x/term"
 
-	"github.com/numachang/f660actl/router"
+	"github.com/numachang/nuro-f660actl/router"
 )
 
 const keyringService = "f660actl"

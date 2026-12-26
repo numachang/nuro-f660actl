@@ -1,4 +1,4 @@
-module github.com/numachang/f660actl
+module github.com/numachang/nuro-f660actl
 
 go 1.27.5
 

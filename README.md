@@ -1,30 +1,40 @@
-# f660actl
+# nuro-f660actl
 
-ZTE のホームルーター ZXHN F660A を、コマンドラインから操作する非公式ツールです。IP アドレスの固定、DHCP の範囲、UPnP で開いたポート、ログを、管理画面を開かずに扱えます。
+NURO 光で使われている ZTE のホームルーター ZXHN F660A を、コマンドラインから操作する非公式ツールです。IP アドレスの固定、DHCP の範囲、UPnP で開いたポート、ログを、管理画面を開かずに扱えます。
 
-*An unofficial command-line tool for the ZTE ZXHN F660A home router. The commands and their output are in English.*
+*An unofficial command-line tool for the ZTE ZXHN F660A home router, tested only on the version that the Japanese provider NURO Hikari supplies. The commands and their output are in English.*
 
 > [!WARNING]
-> - ZTE や通信事業者とは関係のない、個人が作ったツールです。動作は保証しません。
+> - ZTE、NURO 光、そのほかの通信事業者とは関係のない、個人が作ったツールです。動作は保証しません。
 > - **自分が管理しているルーターにだけ使ってください。**
 > - F660A には公式の API がないので、管理画面と同じ通信をまねています。ルーターの更新で動かなくなることがあります。
 > - 設定を間違えると、家のネットワークにつながらなくなることがあります。
 
-動作を確認したのは、ハードウェア V1.0、ソフトウェア V1.0.10P14N6 の 1 台と、Windows 11 の組み合わせだけです。
+## 対応する機種
+
+| 項目 | 動作を確認したもの |
+| --- | --- |
+| 回線 | NURO 光 |
+| 機種 | ZTE ZXHN F660A（1 台） |
+| ハードウェア | V1.0 |
+| ソフトウェア | V1.0.10P14N6 |
+| 実行した PC | Windows 11 |
+
+**同じ F660A でも、プロバイダやソフトウェアの版によって、使えるメニューや画面の作りが違うことがあります。** ほかのプロバイダの F660A では試していません。使うときは、まず `leases` や `bindings` などの見るだけのコマンドで、管理画面と同じ内容が出るかを確かめてください。画面の作りが違うと分かったときは、`the firmware may differ` というエラーで止まります。
 
 ## 入れ方
 
 Go 1.27.5 以降が必要です。[mise](https://mise.jdx.dev/) を使うと、このリポジトリに合う版が入ります。
 
 ```powershell
-git clone https://github.com/numachang/f660actl
-cd f660actl
+git clone https://github.com/numachang/nuro-f660actl
+cd nuro-f660actl
 mise trust
 mise install
-mise exec -- go build .
+mise exec -- go build ./cmd/f660actl
 ```
 
-できた `f660actl.exe` を、PowerShell では `.\f660actl.exe` として実行します。以下の例では `f660actl` と書きます。
+リポジトリの名前は `nuro-f660actl`、コマンドの名前は `f660actl` です。できた `f660actl.exe` を、PowerShell では `.\f660actl.exe` として実行します。以下の例では `f660actl` と書きます。
 
 ## 使い方
 
@@ -108,7 +118,7 @@ mise exec -- go vet ./...
 mise exec -- go test ./...
 ```
 
-テストは偽のルーターを使うので、本物には接続しません。ルーターとの通信は `router` パッケージに、コマンドは `main.go` にあります。
+テストは偽のルーターを使うので、本物には接続しません。ルーターとの通信は `router` パッケージに、コマンドは `cmd/f660actl` にあります。
 
 ## ライセンス
 
