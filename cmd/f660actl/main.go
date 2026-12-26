@@ -34,7 +34,9 @@ usage: f660actl [options] <command>
 commands:
   login         check the user name and password, then save them in the OS credential store
   logout        remove the saved user name and password
-  status        show the router's versions and the state of its optical link
+  status [--ip]
+                show the router's versions and the state of its optical link, internet
+                connection and Wi-Fi; --ip: also your home's public IPv4 address
   leases [--new]
                 list the devices that got an address from the router; --new: only
                 devices that are not on your list
@@ -108,6 +110,7 @@ func run(ctx context.Context, args []string) error {
 	asJSON := fs.Bool("json", false, "print JSON")
 	apply := fs.Bool("apply", false, "change the router")
 	onlyNew := fs.Bool("new", false, "only devices that are not on your list")
+	withIP := fs.Bool("ip", false, "also show the public IPv4 address")
 	level := fs.String("level", "", "least serious level to print")
 	list := fs.String("devices", "", "your list of devices")
 	pos, err := parseAnywhere(fs, args)
@@ -126,6 +129,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if *onlyNew && cmd != "leases" {
 		return fmt.Errorf("--new does not go with %q", cmd)
+	}
+	if *withIP && cmd != "status" {
+		return fmt.Errorf("--ip does not go with %q", cmd)
 	}
 	if *level != "" && (cmd != "log" || len(rest) > 0) {
 		return errors.New(`--level goes only with "log"`)
@@ -190,7 +196,7 @@ func run(ctx context.Context, args []string) error {
 	case cmd == "ports" && len(rest) == 1 && rest[0] == "clean":
 		return withRouter(ctx, *url, func(c *router.Client) error { return cleanPorts(ctx, c, *apply) })
 	case cmd == "status" && len(rest) == 0:
-		return withRouter(ctx, *url, func(c *router.Client) error { return showStatus(ctx, c, *asJSON) })
+		return withRouter(ctx, *url, func(c *router.Client) error { return showStatus(ctx, c, *withIP, *asJSON) })
 	case cmd == "dns" && len(rest) == 0 && !*apply:
 		return withRouter(ctx, *url, func(c *router.Client) error { return showDNS(ctx, c, *asJSON) })
 	case cmd == "dns" && len(rest) == 1 && (rest[0] == "router" || rest[0] == "service"):
