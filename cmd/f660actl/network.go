@@ -10,10 +10,15 @@ import (
 	"github.com/numachang/nuro-f660actl/router"
 )
 
-func showStatus(ctx context.Context, c *router.Client, asJSON bool) error {
+func showStatus(ctx context.Context, c *router.Client, withIP, asJSON bool) error {
 	s, err := c.Status(ctx)
 	if err != nil {
 		return err
+	}
+	if !withIP {
+		for i := range s.Internet {
+			s.Internet[i].IPv4Address = netip.Addr{}
+		}
 	}
 	if asJSON {
 		return printJSON(s)
@@ -29,7 +34,43 @@ func showStatus(ctx context.Context, c *router.Client, asJSON bool) error {
 	fmt.Printf("model         %s, hardware %s\n", printable(s.Model), printable(s.Hardware))
 	fmt.Printf("software      %s (%s)\n", printable(s.Software), tested)
 	fmt.Printf("optical link  %s, receives %.1f dBm, sends %.1f dBm, %.0f °C\n", link, s.RxPower, s.TxPower, s.Temperature)
+	if len(s.Internet) == 0 {
+		fmt.Println("internet      DOWN, the router lists no connection")
+	}
+	for _, c := range s.Internet {
+		var sides []string
+		if c.IPv4 != nil {
+			sides = append(sides, "IPv4 "+linkState(*c.IPv4))
+		}
+		if c.IPv6 != nil {
+			sides = append(sides, "IPv6 "+linkState(*c.IPv6))
+		}
+		fmt.Printf("internet      %s\n", strings.Join(sides, ", "))
+		if c.IPv4Address.IsValid() {
+			fmt.Printf("IPv4 address  %s\n", c.IPv4Address)
+		}
+	}
+	radios := make([]string, len(s.WiFi))
+	for i, r := range s.WiFi {
+		radios[i] = printable(r.Band) + " " + onOff(r.On)
+	}
+	fmt.Printf("Wi-Fi         %s\n", strings.Join(radios, ", "))
 	return nil
+}
+
+func linkState(l router.Link) string {
+	if !l.Up {
+		return "DOWN"
+	}
+	minutes := l.Online / 60
+	switch days, hours := minutes/(24*60), minutes/60%24; {
+	case days > 0:
+		return fmt.Sprintf("up for %dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("up for %dh %dm", hours, minutes%60)
+	default:
+		return fmt.Sprintf("up for %dm", minutes)
+	}
 }
 
 func showDNS(ctx context.Context, c *router.Client, asJSON bool) error {
